@@ -142,3 +142,21 @@ describe('stageLoad', () => {
         expect(stageLoad(s).pct).toBe(0);
     });
 });
+
+describe('Stage engine readiness', () => {
+    it('an installed headless performer is ready without the full UI running', () => {
+        const s = darkStatus();
+        s.stage = {installed: true, ready: true};
+        expect(stationState(s).stage).toBe('ready');
+        expect(stationReads(s, stationState(s)).stage).toBe('starts per take');
+        s.stage_ui.up = true;
+        expect(stationState(s).stage).toBe('held');
+        s.stage_job.state = 'running';
+        expect(stationState(s).stage).toBe('live');
+    });
+    it('missing performers stay dark even when the interpreter is installed', () => {
+        const s = darkStatus();
+        s.stage = {installed: true, ready: false};
+        expect(stationState(s).stage).toBe('dark');
+    });
+});

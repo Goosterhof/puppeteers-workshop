@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed} from 'vue';
 import Callboard from './components/Callboard.vue';
+import MachineRoom from './components/MachineRoom.vue';
 import {slugify} from './lib/slugify';
 import ArchiveRoom from './rooms/ArchiveRoom.vue';
 import FaceRoom from './rooms/FaceRoom.vue';
@@ -89,6 +90,7 @@ function turnThePage(event: KeyboardEvent, from: string) {
         <div class="runhead">
           <h1 class="title">The Prompter's Box<small>the booth that feeds the lines</small></h1>
           <div class="folio">open to <b>{{ activeLabel }}</b></div>
+          <MachineRoom />
         </div>
 
         <section
@@ -147,6 +149,7 @@ function turnThePage(event: KeyboardEvent, from: string) {
 
 /* the Marquee as a running head on the page */
 .runhead {
+  position: relative;
   display: flex; align-items: baseline; justify-content: space-between; gap: 20px;
   border-bottom: 2px solid var(--ink); padding-bottom: 10px; margin-bottom: 26px;
 }

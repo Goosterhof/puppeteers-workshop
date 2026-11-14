@@ -125,9 +125,9 @@ def test_should_voice_gpu_refusals_without_starting_a_model(booth, monkeypatch, 
     guard.assert_called_once()
     forge.assert_not_called()
     spawn.assert_not_called()
-    assert not server.stage_lock.locked()
-    assert not server.foley_lock.locked()
-    assert not server.kiln_lock.locked()
+    # Receiving the refusal can precede the handler's finally releasing its lock.
+    assert settles(lambda: not any(lock.locked() for lock in
+                                   (server.stage_lock, server.foley_lock, server.kiln_lock)))
 
 
 class TestTheStageDoor:
@@ -824,3 +824,45 @@ class TestTheCurtain:
             pass
         assert server.curtain["closing"] is True
         assert settles(lambda: not port_answers(booth), within_s=3)
+
+
+class TestMachineNameplates:
+    def test_reads_names_without_starting_or_checking_upstream(self, booth, monkeypatch):
+        room = Mock()
+        room.snapshot.return_value = {"machines": {"face": {"version": "invented"}}, "checking": False}
+        monkeypatch.setattr(server, "machine_room", room)
+        status, payload = booth("GET", "/api/machines")
+        assert status == 200
+        assert payload["machines"]["face"]["version"] == "invented"
+        room.start_face.assert_not_called()
+        room.check_updates.assert_not_called()
+
+    @pytest.mark.parametrize("path, method", [("start-face", "start_face"), ("check-updates", "check_updates")])
+    def test_actions_use_the_existing_json_and_origin_door(self, booth, monkeypatch, path, method):
+        room = Mock()
+        monkeypatch.setattr(server, "machine_room", room)
+        endpoint = f"/api/machines/{path}"
+        assert cue(booth, endpoint, {}, origin="http://elsewhere.example")[0] == 403
+        assert cue(booth, endpoint, {}, ctype="text/plain")[0] == 415
+        getattr(room, method).assert_not_called()
+        assert cue(booth, endpoint, {})[0] == 202
+        getattr(room, method).assert_called_once()
+
+    @pytest.mark.parametrize("source, performers, ready", [(False, True, False), (True, False, False), (True, True, True)])
+    def test_stage_readiness_needs_the_engine_and_performers(self, booth, monkeypatch, source, performers, ready):
+        import sys
+        root = booth.tmp / "wan"
+        root.mkdir()
+        interpreter = root / "python"
+        interpreter.symlink_to(sys.executable)
+        if source:
+            (root / "wgp.py").touch()
+        monkeypatch.setattr(server, "WAN_DIR", root)
+        monkeypatch.setattr(server, "WAN_PY", interpreter)
+        monkeypatch.setattr(server, "stage_playbill", lambda: [{}] if performers else [])
+        monkeypatch.setattr(server, "loaded_llms", lambda: [])
+        monkeypatch.setattr(server, "http_json", Mock(side_effect=OSError("fixture service is dark")))
+        monkeypatch.setattr(server, "gpu_vram_gb", lambda: None)
+        status, payload = booth("GET", "/api/status")
+        assert status == 200
+        assert payload["stage"] == {"installed": source, "ready": ready}

@@ -166,6 +166,31 @@ runs `./workshop` through `wsl.exe`.
   changed hands since refuses it (412).
 - Two clicks at once start one booth (a launch lock in the state dir).
 
+**Machine doors and nameplates (2026-11-14).** The booth now starts ComfyUI
+automatically in the background, bound to loopback :8188, and reuses an
+answering ComfyUI API. Opening the console again retries a stopped service.
+It never starts the full Wan2GP UI: normal Stage takes already launch
+`wgp.py --process` on demand, and that full UI holds the GPU against them.
+The Stage lamp now reads ready when its interpreter and installed performers
+are present; GPU clearance still happens at cue time.
+
+Open **Machines & versions**, just below the page heading, for installed
+ComfyUI/Wan2GP versions, Git revisions, tracked local modifications, startup
+progress and recovery. **Start Face Shop** retries a failed startup; its log
+is `~/.local/state/puppeteers-workshop/face-shop.log` (or under
+`$XDG_STATE_HOME`). A separate start lock stays with the detached ComfyUI
+process, including when it starts slowly or the booth closes. The booth
+does not kill that service on close; a submitted painting belongs to ComfyUI.
+An occupied port that does not answer as ComfyUI is reported and left alone.
+
+**Check for updates** reads only the two official upstream repositories and
+compares their current default-branch revisions with the installed revisions.
+It shows upstream versions and the time checked, distinguishes a newer branch
+from divergence or a locally newer branch, and keeps network errors unknown.
+It does not contact upstream on startup, install code, change environments,
+download weights or send footage/prompts. Updating an engine needs a separate
+compatibility review of the Workshop's graphs, settings and dependencies.
+
 `./start-prompter.sh` stays for a terminal session that wants the booth in the
 foreground. Native receipts (2026-11-13): the shortcut's fields read back from a
 real `.lnk`; a stand-in booth started through `wsl.exe` outlived it (a
@@ -363,8 +388,8 @@ never scrolls — the folio does.
   stage stills cast as leads, paintings send to the stage. Refreshes on
   tab entry and after every finished job. (Replaced the short-lived
   per-panel racks the same day — history lives in its own room.)
-- **Face Shop** — headless text-to-image via the ComfyUI API (needs
-  `./start-comfyui.sh` running); result renders inline in seconds. A
+- **Face Shop** — headless text-to-image via the ComfyUI API (started with
+  the Workshop; `./start-comfyui.sh` remains a manual entry); result renders inline in seconds. A
   **painter dropdown** (2026-07-18) enumerates `ComfyUI/models/
   diffusion_models/` (GGUF loads through `UnetLoaderGGUF`, safetensors
   through `UNETLoader`) — but the qwen3 text encoder and flux2 VAE are

@@ -28,6 +28,8 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from machines import MachineRoom
+
 # The crew musters in stagehands.py — the SAME fail-closed guard for every
 # station (Forge, Face Shop, Stage, Foley, Kiln, Night Shift). One guard,
 # many callers, zero copies to drift.
@@ -93,6 +95,7 @@ FF_SHARED = BASE / "ffmpeg-shared" / "lib"  # torchcodec's substrate — see the
 
 PORT = 7900
 BOOTH_NAME = "the-prompters-box"  # what /api/booth answers, so the launcher knows the house
+machine_room = MachineRoom()
 HOUSE_HOST = "127.0.0.1"  # the booth is a house instrument, not a broadcast
 
 # The stage door. Two checks, both about the browser tab nobody opened on
@@ -709,6 +712,8 @@ class BoothWindow(BaseHTTPRequestHandler):
             return self.api_status()
         if path == "/api/booth":
             return self.api_booth()
+        if path == "/api/machines":
+            return self.reply(machine_room.snapshot())
         if path == "/api/kiln/job":
             return self.api_kiln_job()
         if path == "/api/rack/list":
@@ -759,6 +764,8 @@ class BoothWindow(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return self.fail("The cue sheet is not valid JSON.")
         route = {
+            "/api/machines/start-face": self.api_start_face,
+            "/api/machines/check-updates": self.api_check_updates,
             "/api/forge": self.api_forge,
             "/api/evict": self.api_evict,
             "/api/face/generate": self.api_face_generate,
@@ -785,6 +792,14 @@ class BoothWindow(BaseHTTPRequestHandler):
         route(payload)
 
     # -- api -----------------------------------------------------------
+    def api_start_face(self, _p):
+        machine_room.start_face()
+        self.reply({"starting": True}, 202)
+
+    def api_check_updates(self, _p):
+        machine_room.check_updates()
+        self.reply({"checking": True}, 202)
+
     def api_booth(self):
         """Who answers at this port, and whether anything is on stage.
 
@@ -829,6 +844,7 @@ class BoothWindow(BaseHTTPRequestHandler):
 
     def api_status(self):
         llms = loaded_llms()
+        stage_installed = os.access(WAN_PY, os.X_OK) and (WAN_DIR / "wgp.py").is_file()
         comfy = None
         try:
             stats = http_json(f"{COMFY}/system_stats", timeout=2)
@@ -858,6 +874,8 @@ class BoothWindow(BaseHTTPRequestHandler):
             "face_shop": comfy,
             "gpu": gpu,
             "stage_ui": {"up": port_open(WAN_UI_PORT)},
+            "stage": {"installed": stage_installed,
+                      "ready": stage_installed and bool(stage_playbill())},
             "stage_job": {k: v for k, v in stage_job.items() if k != "pid"},
             "foley": {"installed": MM_PY.exists(),
                       "job_state": foley_job.get("state", "idle")},
@@ -1535,6 +1553,7 @@ def split_variants(text):
 
 if __name__ == "__main__":
     print(f"The Prompter's Box opens its window on http://localhost:{PORT}")
+    machine_room.start_face()
     if night_shift.has_firing_row():
         # The shift died mid-row — resume from the row's takes_done cursor,
         # never the whole queue, never a duplicate take.

@@ -14,7 +14,7 @@ watch(() => props.active, a => {
 <template>
   <RoomFlow room="house-face" :current="src ? 1 : 0" />
   <div class="house">
-    <p class="note">The full ComfyUI house on <a id="house-face-open" href="http://localhost:8188" target="_blank">:8188</a> — raise it with <code>./start-comfyui.sh</code>.</p>
+    <p class="note">The full ComfyUI house on <a id="house-face-open" href="http://localhost:8188" target="_blank">:8188</a> starts with the Workshop. Machines &amp; versions above shows startup progress and offers a retry.</p>
     <div class="task-picks"><button id="house-face-collect" @click="openTab('archive')">Collect finished paintings in The Canisters →</button></div>
     <iframe id="house-face-frame" :src="src" title="ComfyUI"></iframe>
   </div>

@@ -51,6 +51,19 @@ whatever dependency versions it last saw — it sat eight commits behind and one
 
 ## Dedicated room flows — character refinement first (2026-10-08)
 
+**Startup and machine nameplates (2026-11-14).** `prompter-box/machines.py`
+starts/reuses loopback ComfyUI when the booth opens, and the front retries
+on entry. Its detached service retains its own startup lock, so a slow start
+cannot be duplicated by reopening the booth. The normal Stage remains
+headless per take; the Callboard distinguishes an installed performer from
+a dark/missing engine and a full UI holding the stage. **Machines & versions**
+shows installed versions/revisions, local changes, service failures and a
+retry; an explicit update check reads the official upstream default branches
+without changing engines or weights. See runbook §The door in for lifecycle
+and check limits. Tests in `test_machines.py`, the HTTP door suite and
+`MachineRoom.spec.ts` cover these paths without engines, models or upstream
+traffic. The existing Python/frontend/Sentinel gate set is unchanged.
+
 All eleven tabs now carry their own task journey, defined in
 `prompter-box/front/src/lib/room-flows.ts` and rendered by `RoomFlow.vue`. The numbered
 steps navigate to real controls and open their settings drawers; they never
