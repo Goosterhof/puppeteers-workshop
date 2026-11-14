@@ -54,7 +54,9 @@ whatever dependency versions it last saw — it sat eight commits behind and one
 **Startup and machine nameplates (2026-11-14).** `prompter-box/machines.py`
 starts/reuses loopback ComfyUI when the booth opens, and the front retries
 on entry. Its detached service retains its own startup lock, so a slow start
-cannot be duplicated by reopening the booth. The normal Stage remains
+cannot be duplicated by reopening the booth. Startup reserves the idle floor
+through readiness or a known exit, waits for active work, and defers saved
+Night Shift resumption until ComfyUI answers. The normal Stage remains
 headless per take; the Callboard distinguishes an installed performer from
 a dark/missing engine and a full UI holding the stage. **Machines & versions**
 shows installed versions/revisions, local changes, service failures and a

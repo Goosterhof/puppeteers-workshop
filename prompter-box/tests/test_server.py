@@ -866,3 +866,74 @@ class TestMachineNameplates:
         status, payload = booth("GET", "/api/status")
         assert status == 200
         assert payload["stage"] == {"installed": source, "ready": ready}
+
+
+class TestFaceStartupAdmission:
+    @pytest.mark.parametrize("act", ["stage", "foley", "kiln", "cue", "night_shift"])
+    def test_start_reservation_waits_for_every_existing_act(self, booth, monkeypatch, act):
+        if act in ("stage", "foley", "kiln"):
+            monkeypatch.setattr(server, act + "_job", {"state": "running"})
+        elif act == "cue":
+            server.curtain["cues"] = 1
+        else:
+            monkeypatch.setattr(server.night_shift, "shift_status", lambda: {"running": True})
+        assert act in server.reserve_face_start()
+        assert not server.curtain.get("face_startup")
+
+    @pytest.mark.parametrize("path", ["/api/forge", "/api/face/generate", "/api/stage/generate", "/api/foley/generate",
+                                      "/api/kiln/generate", "/api/rack/refire", "/api/turntable/run", "/api/queue/start"])
+    def test_model_cues_cannot_enter_the_startup_reservation(self, booth, monkeypatch, path):
+        monkeypatch.setattr(server.night_shift, "shift_status", lambda: {"running": False})
+        assert server.reserve_face_start() == []
+        try:
+            status, body = cue(booth, path, {})
+            assert status == 409
+            assert "Face Shop is still starting" in body["error"]
+            assert not server.stations_clear()
+            assert server.start_night_shift()[0] is False
+            # Reading and archiving stay available, and the close cannot abandon startup.
+            assert booth("GET", "/api/booth")[1]["busy"] == ["face_startup"]
+            assert cue(booth, "/api/booth/close", this_booth(booth))[0] == 409
+        finally:
+            server.release_face_start()
+        assert "face_startup" not in booth("GET", "/api/booth")[1]["busy"]
+
+    def test_closed_booth_cannot_reserve_a_new_start(self, booth):
+        server.curtain["closing"] = True
+        assert server.reserve_face_start() == ["closing"]
+
+
+def test_boot_resumes_a_saved_shift_only_after_face_startup_settles(tmp_path, monkeypatch):
+    """Run the real __main__ wiring with a held service and a socketless booth."""
+    import http.server
+    import runpy
+    import machines
+    import stagehands
+    from pathlib import Path
+
+    instances = []
+    order = []
+    class FaceDoor:
+        def __init__(self):
+            self.on_ready = lambda: None
+            instances.append(self)
+        def start_face(self):
+            order.append("face-start")
+
+    shift = Mock(return_value=(True, "The invented shift is on the floor."))
+    monkeypatch.setattr(stagehands, "BASE", tmp_path)
+    monkeypatch.setattr(machines, "MachineRoom", FaceDoor)
+    monkeypatch.setattr(server.night_shift, "has_firing_row", lambda: True)
+    monkeypatch.setattr(server.night_shift, "start_shift", shift)
+    class SocketlessBooth:
+        def __init__(self, *_args):
+            order.append("bound")
+        def serve_forever(self):
+            assert order == ["bound", "face-start"]
+            shift.assert_not_called()  # console can serve while Face is not ready
+            instances[0].on_ready()
+            shift.assert_called_once()
+            instances[0].on_ready()  # opening another console cannot resume twice
+            shift.assert_called_once()
+    monkeypatch.setattr(http.server, "ThreadingHTTPServer", SocketlessBooth)
+    runpy.run_path(str(Path(server.__file__)), run_name="__main__")

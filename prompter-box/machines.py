@@ -84,7 +84,7 @@ def check_upstream(key, local):
             state = {"ahead": "available", "behind": "ahead", "diverged": "diverged",
                      "identical": "current"}.get(comparison.get("status"), "unknown")
         result["state"] = state
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as error:
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, http.client.HTTPException) as error:
         result["error"] = f"Upstream could not be checked: {error}. Try Check for updates again."
     return result
 
@@ -101,6 +101,12 @@ class MachineRoom:
         self.checking = False
         self.updates = {}
         self.start_wait = start_wait
+        self.reserve_start = lambda: []
+        self.release_start = lambda: None
+        self.on_ready = lambda: None
+        self.name_lock = threading.Lock()
+        self.names = None
+        self.names_at = 0
 
     def set_face(self, state, message):
         with self.lock:
@@ -108,7 +114,7 @@ class MachineRoom:
 
     def face_answers(self):
         try:
-            stats = http_json(f"{COMFY}/system_stats", timeout=1)
+            stats = http_json(f"{COMFY}/system_stats", timeout=2)
             return isinstance(stats.get("system"), dict) and isinstance(stats.get("devices"), list)
         except (OSError, ValueError, AttributeError, http.client.HTTPException):
             return False
@@ -123,27 +129,35 @@ class MachineRoom:
 
     def _start_face(self):
         log = self.state / "face-shop.log"
+        reserved = False
         try:
+            if self.face_answers():
+                self.set_face("ready", "ComfyUI is answering; paints load their model when cued.")
+                return
+            # The booth serializes this reservation with model-cue admission.
+            # It lasts until readiness or a known exit, including a slow child.
+            while (busy := self.reserve_start()):
+                if "closing" in busy:
+                    raise RuntimeError("The booth is closing. Open it again to start the Face Shop.")
+                self.set_face("waiting", "Face Shop startup waits for " + ", ".join(busy) + ".")
+                time.sleep(0.5)
+            reserved = True
             self.state.mkdir(parents=True, exist_ok=True)
-            # All booth instances share this lock: a second entry waits for the first service.
             with (self.state / "face-shop.lock").open("a") as latch:
                 deadline = time.monotonic() + self.start_wait
                 while True:
+                    if self.face_answers():
+                        self.set_face("ready", "ComfyUI is answering; paints load their model when cued.")
+                        return
                     try:
                         fcntl.flock(latch, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         break
                     except BlockingIOError:
-                        if self.face_answers():
-                            self.set_face("ready", "ComfyUI is answering; paints load their model when cued.")
-                            return
-                        if time.monotonic() >= deadline:
-                            raise RuntimeError("Another booth is still opening ComfyUI. Retry shortly.")
+                        self.set_face("waiting", f"Another ComfyUI start is still settling. Model cues wait; inspect {log}.")
                         time.sleep(0.5)
-                if self.face_answers():
-                    self.set_face("ready", "ComfyUI is answering; paints load their model when cued.")
-                    return
                 if port_open(8188):
-                    raise RuntimeError("Port 8188 is occupied but ComfyUI is not answering. Close the other listener, then retry.")
+                    raise RuntimeError("Port 8188 answers but its ComfyUI API is unavailable. It may still be loading. "
+                                       f"Wait and retry, or inspect the listener and {log} before stopping anything.")
                 if not installed(self.base, "face")["installed"]:
                     raise RuntimeError("ComfyUI or its Python environment is missing from this bench.")
                 if self.process is None or self.process.poll() is not None:
@@ -154,35 +168,50 @@ class MachineRoom:
                             cwd=self.base / "ComfyUI", stdin=subprocess.DEVNULL,
                             stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
                             pass_fds=(latch.fileno(),))
-                while time.monotonic() < deadline:
+                while True:
                     if self.face_answers():
                         self.set_face("ready", "ComfyUI is answering; paints load their model when cued.")
                         return
                     if self.process.poll() is not None:
                         raise RuntimeError(f"ComfyUI exited ({self.process.returncode}). Read {log}, then retry.")
+                    if time.monotonic() >= deadline:
+                        self.set_face("waiting", f"ComfyUI is still starting after {self.start_wait} seconds. "
+                                      f"Model cues wait; inspect {log}.")
                     time.sleep(0.5)
-                raise RuntimeError(f"ComfyUI is not answering after {self.start_wait} seconds. It may still be starting; read {log}, then retry.")
         except (OSError, RuntimeError) as error:
             self.set_face("failed", str(error))
         finally:
+            if reserved:
+                self.release_start()
             with self.lock:
                 self.starting = False
+                ready = self.face["state"] == "ready"
+            if ready:
+                self.on_ready()
+
+    def nameplates(self, refresh=False):
+        # A page heartbeat needs live service state, not a repeated Git scan.
+        with self.name_lock:
+            if refresh or self.names is None or time.monotonic() - self.names_at > 30:
+                self.names = {key: installed(self.base, key) for key in ENGINES}
+                self.names_at = time.monotonic()
+            return {key: dict(value) for key, value in self.names.items()}
 
     def snapshot(self):
-        names = {key: installed(self.base, key) for key in ENGINES}
+        names = self.nameplates()
         with self.lock:
             face, updates, checking = dict(self.face), dict(self.updates), self.checking
         # Readiness is live, never just the remembered result of a previous startup.
         if self.face_answers():
             face = {"state": "ready", "message": "ComfyUI is answering; paints load their model when cued."}
         elif face["state"] == "ready":
-            face = {"state": "stopped", "message": "ComfyUI stopped answering. Use Start Face Shop to retry."}
+            face = {"state": "unreachable", "message": "ComfyUI did not answer this probe. It may be busy or starting; wait and retry."}
         names["face"].update(face)
         names["stage"].update(state="on-demand" if names["stage"]["installed"] else "missing",
                                message="Wan2GP starts for each take. Its full interface holds the GPU while open.")
         for key, name in names.items():
             update = updates.get(key, {"state": "unchecked"})
-            if update.get("installed_commit") != name["commit"]:
+            if update.get("installed_commit") is not None and update["installed_commit"] != name["commit"]:
                 update = {"state": "unchecked"}
             name["update"] = update
         return {"machines": names, "checking": checking, "face_log": str(self.state / "face-shop.log")}
@@ -197,10 +226,16 @@ class MachineRoom:
     def _check_updates(self):
         try:
             with ThreadPoolExecutor(max_workers=2) as pool:
-                pending = {key: pool.submit(check_upstream, key, installed(self.base, key)) for key in ENGINES}
+                names = self.nameplates(refresh=True)
+                pending = {key: pool.submit(check_upstream, key, names[key]) for key in ENGINES}
                 updates = {key: future.result() for key, future in pending.items()}
             with self.lock:
                 self.updates = updates
+        except Exception as error:  # asynchronous failures must reach the nameplates
+            with self.lock:
+                self.updates = {key: {"state": "unknown", "error": f"Update check failed: {error}. Retry the check.",
+                                      "installed_commit": (self.names or {}).get(key, {}).get("commit")}
+                                for key in ENGINES}
         finally:
             with self.lock:
                 self.checking = False

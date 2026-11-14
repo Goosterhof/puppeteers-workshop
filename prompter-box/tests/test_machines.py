@@ -67,7 +67,8 @@ def test_refuses_a_stranger_instead_of_spawning_or_killing_it(floor, monkeypatch
     monkeypatch.setattr(machines.subprocess, "Popen", spawn)
     room._start_face()
     assert room.face["state"] == "failed"
-    assert "Port 8188 is occupied" in room.face["message"]
+    assert "Port 8188 answers" in room.face["message"]
+    assert "before stopping anything" in room.face["message"]
 
 
 def test_reports_a_real_child_crash_and_keeps_its_log(floor, monkeypatch):
@@ -90,22 +91,31 @@ def test_slow_child_retains_start_lock_across_booth_restarts_and_can_be_reused(f
     rooms = [MachineRoom(floor, floor / "state", start_wait=0.2) for _ in range(2)]
     for room in rooms:
         monkeypatch.setattr(room, "face_answers", ready.exists)
+    def settles(check):
+        for _ in range(100):
+            if check():
+                return True
+            time.sleep(0.02)
+        return False
     try:
-        rooms[0]._start_face()
-        assert rooms[0].face["state"] == "failed"  # timed out, not killed
+        rooms[0].start_face()
+        assert settles(lambda: rooms[0].face["state"] == "waiting")
+        assert rooms[0].starting  # even beyond the warning deadline: no late unguarded context
         assert rooms[0].process.poll() is None
-        rooms[1]._start_face()  # same state dir, separate booth; child still holds the lock
+        rooms[1].start_face()
+        assert settles(lambda: rooms[1].face["state"] == "waiting")
         assert rooms[1].process is None
-        assert "Another booth" in rooms[1].face["message"]
         assert count.read_text().splitlines() == ["start"]
         ready.touch()
-        rooms[1]._start_face()
-        assert rooms[1].face["state"] == "ready"
+        assert settles(lambda: all(not room.starting for room in rooms))
+        assert all(room.face["state"] == "ready" for room in rooms)
         assert count.read_text().splitlines() == ["start"]
     finally:
+        ready.touch()
         if rooms[0].process:
             rooms[0].process.terminate()
             rooms[0].process.wait(timeout=3)
+        assert settles(lambda: all(not room.starting for room in rooms))
 
 
 def test_live_service_loss_is_not_reported_ready(floor, monkeypatch):
@@ -113,7 +123,7 @@ def test_live_service_loss_is_not_reported_ready(floor, monkeypatch):
     room.set_face("ready", "was answering")
     monkeypatch.setattr(room, "face_answers", lambda: False)
     snapshot = room.snapshot()
-    assert snapshot["machines"]["face"]["state"] == "stopped"
+    assert snapshot["machines"]["face"]["state"] == "unreachable"
     assert snapshot["machines"]["stage"]["state"] == "on-demand"
     assert snapshot["machines"]["face"]["update"]["state"] == "unchecked"
 
@@ -151,3 +161,44 @@ def test_snapshot_invalidates_check_if_installed_revision_changed(floor, monkeyp
     monkeypatch.setattr(room, "face_answers", lambda: False)
     room.updates["face"] = {"installed_commit": "a" * 40, "state": "current"}
     assert room.snapshot()["machines"]["face"]["update"]["state"] == "unchecked"
+
+
+def test_empty_upstream_response_is_an_explicit_unknown(monkeypatch):
+    monkeypatch.setattr(machines, "read_upstream", lambda _url: "[]")
+    result = machines.check_upstream("face", {"commit": "a" * 40})
+    assert result["state"] == "unknown"
+    assert "error" in result
+
+
+def test_unexpected_worker_failure_replaces_a_previous_success(floor, monkeypatch):
+    room = MachineRoom(floor, floor / "state")
+    room.names = {key: {"commit": "a" * 40} for key in machines.ENGINES}
+    room.updates = {"face": {"state": "current"}}
+    monkeypatch.setattr(room, "nameplates", Mock(side_effect=RuntimeError("invented file failure")))
+    room._check_updates()
+    assert room.updates["face"]["state"] == "unknown"
+    assert "invented file failure" in room.updates["face"]["error"]
+    assert not room.checking
+
+
+def test_nameplate_polling_reuses_a_bounded_local_cache(floor, monkeypatch):
+    room = MachineRoom(floor, floor / "state")
+    read = Mock(wraps=machines.installed)
+    monkeypatch.setattr(machines, "installed", read)
+    room.nameplates()
+    room.nameplates()
+    assert read.call_count == 2  # one scan for each engine, not each heartbeat
+    room.names_at -= 31
+    room.nameplates()
+    assert read.call_count == 4
+
+
+def test_start_waits_for_an_active_performance_before_launching(floor, monkeypatch):
+    room = MachineRoom(floor, floor / "state")
+    checks = iter([["stage"], []])
+    room.reserve_start = lambda: next(checks)
+    room.release_start = Mock()
+    monkeypatch.setattr(room, "face_answers", lambda: False)
+    room._start_face()  # the disposable child exits7, after the first wait
+    assert room.face["state"] == "failed"
+    room.release_start.assert_called_once()

@@ -11,7 +11,7 @@
 # stopping whatever listens on the port, the launcher asks /api/booth who it is, so a stranger on :7900 is never
 # mistaken for the house. Starting the booth starts no model: the stations load theirs under the GPU guard when
 # a cue asks. One thing does run on its own: a Night Shift row that was mid-firing when the booth went dark
-# picks up again at start, and the launcher says so.
+# picks up after the Face Shop answers; the booth log records its resumption.
 #
 # It must run from the bench (~/code/video-lab), where the machines are installed. start-prompter.sh still
 # runs the booth in the foreground, for a terminal session that wants to watch it.
@@ -69,7 +69,7 @@ stranger_words() {
   say "See what it is with: ss -ltnp 'sport = :$port'. Close it, then run ./workshop again."
 }
 
-acts_words() { printf '%s' "$1" | sed 's/night_shift/the Night Shift/; s/cue/a cue the booth is still taking/; s/,/, /g'; }
+acts_words() { printf '%s' "$1" | sed 's/night_shift/the Night Shift/; s/face_startup/the Face Shop starting/; s/cue/a cue the booth is still taking/; s/,/, /g'; }
 
 start_booth() {
   [ -f "$bench/prompter-box/server.py" ] || refuse "There is no prompter-box/server.py beside this launcher ($bench). Run it from the bench."

@@ -109,9 +109,9 @@ onUnmounted(() => {
       <p class="note">Stage starts Wan2GP for each take; opening its full interface holds the GPU. Update checks compare installed code with upstream's current branch. Installing an engine update needs a compatibility review.</p>
       <div class="machine-actions">
         <button :disabled="checking" @click="checkUpdates">{{ checking ? 'Checking upstream…' : 'Check for updates' }}</button>
-        <button v-if="names.machines.face.state !== 'ready'" :disabled="starting || names.machines.face.state === 'starting'" @click="startFace">{{ starting || names.machines.face.state === 'starting' ? 'Starting Face Shop…' : 'Start Face Shop' }}</button>
+        <button v-if="names.machines.face.state !== 'ready'" :disabled="starting || ['starting', 'waiting'].includes(names.machines.face.state)" @click="startFace">{{ starting || ['starting', 'waiting'].includes(names.machines.face.state) ? 'Waiting for Face Shop…' : 'Start Face Shop' }}</button>
       </div>
-      <p v-if="names.machines.face.state === 'failed'" class="note">Startup log: <code>{{ names.face_log }}</code></p>
+      <p v-if="['failed', 'waiting', 'unreachable'].includes(names.machines.face.state)" class="note">Startup log: <code>{{ names.face_log }}</code></p>
     </template>
     <p v-else-if="!error">Reading the machine nameplates…</p>
     <button v-else :disabled="starting" @click="startFace">Retry connection</button>

@@ -154,7 +154,8 @@ runs `./workshop` through `wsl.exe`.
   booth from before `/api/booth` still opens, but can only be stopped with
   Ctrl+C in its own terminal.
 - Starting the booth starts no model. One thing runs on its own: a Night Shift
-  row that was mid-firing resumes at start, and the launcher says so.
+  row that was mid-firing resumes after the Face Shop answers; the booth log
+  records it.
 - `./workshop --status` names what is on stage. `./workshop --stop` asks the
   booth to close (`POST /api/booth/close`, through the same stage door as any
   cue) and never kills it. The booth decides under the lock that admits cues:
@@ -173,6 +174,12 @@ It never starts the full Wan2GP UI: normal Stage takes already launch
 `wgp.py --process` on demand, and that full UI holds the GPU against them.
 The Stage lamp now reads ready when its interpreter and installed performers
 are present; GPU clearance still happens at cue time.
+ComfyUI startup waits for active booth work or the full Stage UI. Once an
+idle start reserves the floor, new model cues wait until the API answers or
+the child exits. A slow child keeps that reservation beyond the 90-second
+warning: the panel points to its log rather than clearing an unknown GPU
+startup. A saved Night Shift row resumes after the Face Shop answers.
+An already-answering ComfyUI needs no startup reservation.
 
 Open **Machines & versions**, just below the page heading, for installed
 ComfyUI/Wan2GP versions, Git revisions, tracked local modifications, startup
@@ -190,6 +197,8 @@ from divergence or a locally newer branch, and keeps network errors unknown.
 It does not contact upstream on startup, install code, change environments,
 download weights or send footage/prompts. Updating an engine needs a separate
 compatibility review of the Workshop's graphs, settings and dependencies.
+Local Git nameplates refresh at most every 30 seconds; an explicit update
+check refreshes them immediately. Service readiness remains a live probe.
 
 `./start-prompter.sh` stays for a terminal session that wants the booth in the
 foreground. Native receipts (2026-11-13): the shortcut's fields read back from a

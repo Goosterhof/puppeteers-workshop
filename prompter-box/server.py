@@ -286,7 +286,30 @@ def acts_on_stage():
         acts.append("night_shift")
     if curtain["cues"]:
         acts.append("cue")
+    if curtain.get("face_startup"):
+        acts.append("face_startup")
     return acts
+
+
+def reserve_face_start():
+    with curtain_lock:
+        if curtain["closing"]:
+            return ["closing"]
+        busy = acts_on_stage()
+        if port_open(WAN_UI_PORT):
+            busy.append("the full Stage UI")
+        if not busy:
+            curtain["face_startup"] = True
+        return busy
+
+
+def release_face_start():
+    with curtain_lock:
+        curtain["face_startup"] = False
+
+
+machine_room.reserve_start = reserve_face_start
+machine_room.release_start = release_face_start
 
 
 def stations_clear():
@@ -295,7 +318,7 @@ def stations_clear():
     Stage or Foley take mid-performance, no Kiln-tab firing, no full UI
     holding the GPU. VRAM residency itself is struck by clear_the_set at
     every swap boundary inside the firing chain."""
-    return (stage_job.get("state") != "running"
+    return (not curtain.get("face_startup") and stage_job.get("state") != "running"
             and foley_job.get("state") != "running"
             and kiln_job.get("state") != "running"
             and not port_open(WAN_UI_PORT))
@@ -347,10 +370,13 @@ def night_shift_take(row, _take_index, subject, seed):
 
 def start_night_shift():
     """Put the shift on the floor with the booth's own wiring."""
-    JOB_LOGS.mkdir(parents=True, exist_ok=True)
-    shift_log["name"] = f"night-shift-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
-    say = kiln_log_writer(JOB_LOGS / shift_log["name"])
-    return night_shift.start_shift(night_shift_take, stations_clear, log=say)
+    with curtain_lock:
+        if curtain.get("face_startup") or curtain["closing"]:
+            return False, "The Face Shop is starting or the booth is closing. Wait, then start the shift."
+        JOB_LOGS.mkdir(parents=True, exist_ok=True)
+        shift_log["name"] = f"night-shift-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
+        say = kiln_log_writer(JOB_LOGS / shift_log["name"])
+        return night_shift.start_shift(night_shift_take, stations_clear, log=say)
 
 
 DEFAULT_PAINTER = "flux-2-klein-9b-BF16.gguf"
@@ -751,6 +777,11 @@ class BoothWindow(BaseHTTPRequestHandler):
             if curtain["closing"]:
                 return self.fail("The booth is closing for the night, so it took no new cue. Open it "
                                  "again with ./workshop, then cue again.", 503)
+            if curtain.get("face_startup") and self.path in {
+                "/api/forge", "/api/face/generate", "/api/stage/generate", "/api/foley/generate",
+                "/api/kiln/generate", "/api/rack/refire", "/api/turntable/run", "/api/queue/start",
+            }:
+                return self.fail("The Face Shop is still starting. Let it settle, then cue again.", 409)
             curtain["cues"] += 1
         try:
             return self.take_cue()
@@ -1552,16 +1583,20 @@ def split_variants(text):
 
 
 if __name__ == "__main__":
+    httpd = ThreadingHTTPServer((HOUSE_HOST, PORT), BoothWindow)
     print(f"The Prompter's Box opens its window on http://localhost:{PORT}")
+    resume_pending = night_shift.has_firing_row()
+    def resume_after_face():
+        global resume_pending
+        if resume_pending:
+            ok, msg = start_night_shift()
+            resume_pending = False
+            print(f"A Night Shift row was mid-firing when the booth went dark — {msg.lower()}"
+                  if ok else f"Night Shift resume refused: {msg}", flush=True)
+    machine_room.on_ready = resume_after_face
     machine_room.start_face()
-    if night_shift.has_firing_row():
-        # The shift died mid-row — resume from the row's takes_done cursor,
-        # never the whole queue, never a duplicate take.
-        ok, msg = start_night_shift()
-        print(f"A Night Shift row was mid-firing when the booth went dark — {msg.lower()}"
-              if ok else f"Night Shift resume refused: {msg}")
     # Loopback only. The booth spawns subprocesses and streams footage/ —
     # "personal media (the puppeteer's own face among it). Never leaves the
     # building." A bind to 0.0.0.0 handed that archive to the Windows host
     # and to whatever the firewall's inbound posture allows behind it.
-    ThreadingHTTPServer((HOUSE_HOST, PORT), BoothWindow).serve_forever()
+    httpd.serve_forever()
