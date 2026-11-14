@@ -155,6 +155,9 @@ runs `./workshop` through `wsl.exe`.
   launch never gets an app connection within 60 seconds it shuts down too.
   Saved recipes/completed takes remain; an unfinished Night Shift row retains
   its existing cursor and resumes under the existing policy when reopened.
+  Closing the foreground terminal also stops its floor (HUP/QUIT, like
+  INT/TERM). A second direct start waits visibly for at most ten seconds,
+  then refuses rather than starting unexpectedly much later.
 - Before reusing or stopping a listener on :7900 it asks `GET /api/booth` who it
   is. Anything else on the port is refused by name, never reused or killed. A
   booth from before `/api/booth` still opens, but can only be stopped with
@@ -202,6 +205,8 @@ until cleanup finishes. Reopening waits on its floor lock before starting a
 new booth, so it cannot reuse a ComfyUI process being stopped. A ComfyUI or
 other service started independently is reused but remains outside this owned
 group; the Workshop never kills a service simply because its port or name matches.
+The guardian waits for the killed worker group to become empty before
+releasing that lock, even if a driver delays process exit after KILL.
 An occupied port that does not answer as ComfyUI is reported and left alone.
 
 **Check for updates** reads only the two official upstream repositories and

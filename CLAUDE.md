@@ -70,9 +70,13 @@ existing unfinished-row resume policy on the next opening. Tests in
 lifetime without models; native acceptance remains a separate receipt.
 The local verification also runs the rebuilt UI against a real event-stream
 booth and disposable TERM-resistant worker: refresh, two-window retention and
-last-window cleanup pass. Current containment receipts: 310 Python / 157
+last-window cleanup pass. Current containment receipts: 313 Python / 157
 frontend tests, frontend lint/typecheck/build and 12 existing browser flow
 groups. These do not prove real generation cancellation or native GPU cleanup.
+Terminal HUP/QUIT follow the same shutdown path as INT/TERM. A second direct
+start reports its floor-lock wait and refuses after ten seconds. After KILL
+the guardian retains the lock and reserved PID until the workers actually
+exit; a stuck driver cannot silently admit a replacement floor.
 
 **Startup and machine nameplates (2026-11-14).** `prompter-box/machines.py`
 starts/reuses loopback ComfyUI when the booth opens, and the front retries

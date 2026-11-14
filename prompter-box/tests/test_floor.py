@@ -144,12 +144,29 @@ def test_booth_exit_stops_worker_and_grandchild_but_keeps_an_unrelated_process(s
         stranger.wait(timeout=3)
 
 
-def test_terminating_the_supervisor_also_stops_its_whole_floor(supervised):
+@pytest.mark.parametrize("stopping_signal", [signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT])
+def test_terminating_the_supervisor_also_stops_its_whole_floor(supervised, stopping_signal):
     proc = supervised(ignore_root=True)
     workers = worker_pids(proc)
-    proc.terminate()
+    proc.send_signal(stopping_signal)
     proc.communicate(timeout=5)
     assert settles(lambda: all(not running(pid) for pid in workers))
+
+
+def test_a_second_direct_start_refuses_after_a_bounded_wait_instead_of_starting_later(supervised, tmp_path):
+    first = supervised("one", tmp_path / "shared-state")
+    worker_pids(first)
+    result = subprocess.run([sys.executable, "-c",
+        "from floor import supervise; import sys; "
+        "raise SystemExit(supervise([sys.executable,'-c','raise RuntimeError(\"must not start\")'], "
+        "lock_wait=.1,state=sys.argv[1]))", str(tmp_path / "shared-state")],
+        env={**os.environ, "PYTHONPATH": str(Path(floor.__file__).parent)},
+        capture_output=True, text=True, timeout=3)
+    assert result.returncode == 1
+    assert "Waiting up to" in result.stderr
+    assert "still owns the floor" in result.stderr
+    assert "RuntimeError" not in result.stderr
+    assert first.poll() is None
 
 
 def test_reopening_waits_until_the_previous_floor_workers_are_gone(supervised, tmp_path):
