@@ -11,11 +11,13 @@ Stdlib only, same philosophy as the Promptsmith: no venv, no dependencies.
 
 import base64
 import hashlib
+import http.client
 import json
 import mimetypes
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -29,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from machines import MachineRoom
+from floor import WindowConnections, supervise, supervision_required
 
 # The crew musters in stagehands.py — the SAME fail-closed guard for every
 # station (Forge, Face Shop, Stage, Foley, Kiln, Night Shift). One guard,
@@ -310,6 +313,38 @@ def release_face_start():
 
 machine_room.reserve_start = reserve_face_start
 machine_room.release_start = release_face_start
+
+
+def close_window_booth(httpd):
+    """Closing the last app window cancels work, unlike the idle-only CLI stop."""
+    with curtain_lock:
+        curtain["closing"] = True
+    night_shift.stop_shift()
+    print("No Workshop windows remain. Stopping the booth and its workers.", flush=True)
+    httpd.shutdown()
+
+
+def window_lifetime(httpd, grace=3, initial_wait=None):
+    return WindowConnections(lambda: close_window_booth(httpd), grace, initial_wait)
+
+
+def face_work_on_stage():
+    """The idle-only stop must not kill a painting held by our owned ComfyUI.
+
+    Called under curtain_lock: a new cue cannot pass admission while the
+    queue is checked. Shared, independently started services are not killed.
+    """
+    process = getattr(machine_room, "process", None)
+    if process is None or process.poll() is not None:
+        return []
+    try:
+        queue = http_json(f"{COMFY}/queue", timeout=2)
+        running, pending = queue["queue_running"], queue["queue_pending"]
+        if not isinstance(running, list) or not isinstance(pending, list):
+            raise ValueError("unreadable queue")
+        return ["face"] if running or pending else []
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return ["face_queue_unknown"]
 
 
 def stations_clear():
@@ -738,6 +773,8 @@ class BoothWindow(BaseHTTPRequestHandler):
             return self.api_status()
         if path == "/api/booth":
             return self.api_booth()
+        if path == "/api/booth/window":
+            return self.api_window_connection()
         if path == "/api/machines":
             return self.reply(machine_room.snapshot())
         if path == "/api/kiln/job":
@@ -836,12 +873,36 @@ class BoothWindow(BaseHTTPRequestHandler):
 
         The `workshop` launcher asks this before it reuses a listener or stops
         one, so it must be cheap and must never reach for a machine: it reads
-        the booth's own job ledgers only. A Face Shop painting is ComfyUI's job
-        and outlives the booth, so it is not counted here.
+        the booth's own job ledgers only. Submitted Face Shop work lives in
+        ComfyUI; closing the last app window stops that owned service too.
         """
         with curtain_lock:
             acts = acts_on_stage()
-        self.reply({"booth": BOOTH_NAME, "pid": os.getpid(), "busy": acts})
+            closing = curtain["closing"]
+        windows = getattr(self.server, "window_connections", None)
+        self.reply({"booth": BOOTH_NAME, "pid": os.getpid(), "busy": acts, "closing": closing,
+                    "windows": windows.count() if windows else 0})
+
+    def api_window_connection(self):
+        windows = getattr(self.server, "window_connections", None)
+        client = windows.join() if windows else None
+        if client is None:
+            return self.fail("The booth is closing. Open the Workshop again.", 503)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b"retry: 1000\ndata: connected\n\n")
+            self.wfile.flush()
+            while not windows.closed.wait(0.5):
+                self.wfile.write(b": workshop window\n\n")
+                self.wfile.flush()
+        except OSError:
+            pass  # Window closure cancels this stream, even if unload JS never runs.
+        finally:
+            windows.leave(client)
+            self.close_connection = True
 
     def api_booth_close(self):
         """Put the booth to bed, only if nothing is on stage — decided under the curtain lock.
@@ -849,8 +910,8 @@ class BoothWindow(BaseHTTPRequestHandler):
         The caller names the booth it checked (`pid` and `bench`, its working directory), and a booth that
         is not that one refuses: between a check and a close the port can change hands (PR #36, F4). Once
         the curtain says closing, every new cue is refused, so nothing can be admitted between this check
-        and the booth going dark. A refusal names what is on stage. A Face Shop painting already handed to
-        ComfyUI is ComfyUI's and survives the booth.
+        and the booth going dark. A refusal names what is on stage. Closing the app window, separately,
+        explicitly cancels active work and stops the floor's owned processes.
         """
         try:
             asked = self.body_json()
@@ -862,6 +923,8 @@ class BoothWindow(BaseHTTPRequestHandler):
                                         "Ask again with ./workshop --stop."}, 412)
         with curtain_lock:
             acts = acts_on_stage()
+            if not acts:
+                acts = face_work_on_stage()
             if acts:
                 return self.reply({"closing": False, "busy": acts}, 409)
             curtain["closing"] = True
@@ -1583,7 +1646,15 @@ def split_variants(text):
 
 
 if __name__ == "__main__":
+    if supervision_required():
+        raise SystemExit(supervise([sys.executable, *sys.argv]))
     httpd = ThreadingHTTPServer((HOUSE_HOST, PORT), BoothWindow)
+    httpd.window_connections = window_lifetime(
+        httpd, initial_wait=60 if os.environ.get("WORKSHOP_REQUIRE_WINDOW") == "1" else None)
+    def stop_from_signal(_sig, _frame):
+        threading.Thread(target=close_window_booth, args=(httpd,), daemon=True).start()
+    previous_signals = {sig: signal.signal(sig, stop_from_signal)
+                        for sig in (signal.SIGINT, signal.SIGTERM)}
     print(f"The Prompter's Box opens its window on http://localhost:{PORT}")
     resume_pending = night_shift.has_firing_row()
     def resume_after_face():
@@ -1599,4 +1670,10 @@ if __name__ == "__main__":
     # "personal media (the puppeteer's own face among it). Never leaves the
     # building." A bind to 0.0.0.0 handed that archive to the Windows host
     # and to whatever the firewall's inbound posture allows behind it.
-    httpd.serve_forever()
+    try:
+        httpd.serve_forever()
+    finally:
+        httpd.window_connections.stop()
+        httpd.server_close()
+        for sig, handler in previous_signals.items():
+            signal.signal(sig, handler)

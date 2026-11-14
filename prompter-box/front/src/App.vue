@@ -2,6 +2,7 @@
 import {computed} from 'vue';
 import Callboard from './components/Callboard.vue';
 import MachineRoom from './components/MachineRoom.vue';
+import {useWorkshopWindow} from './composables/useWorkshopWindow';
 import {slugify} from './lib/slugify';
 import ArchiveRoom from './rooms/ArchiveRoom.vue';
 import FaceRoom from './rooms/FaceRoom.vue';
@@ -18,6 +19,7 @@ import {activeTab as active, loadFootage} from './stores/booth';
 
 // one footage fetch feeds the three thumb rows, like the old boot-time load
 loadFootage().catch(() => {});
+useWorkshopWindow();
 
 // The eleven rooms, in the old front's tab order. Plain reactive tab state —
 // no router; the booth never had deep links (#00063 §1A).

@@ -166,7 +166,7 @@ class MachineRoom:
                             [str(self.base / "ComfyUI/.venv/bin/python"), "-u", "main.py",
                              "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch"],
                             cwd=self.base / "ComfyUI", stdin=subprocess.DEVNULL,
-                            stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+                            stdout=output, stderr=subprocess.STDOUT,
                             pass_fds=(latch.fileno(),))
                 while True:
                     if self.face_answers():

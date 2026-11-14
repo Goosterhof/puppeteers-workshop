@@ -65,6 +65,8 @@ try {
                 update: {state: checkedUpdates ? 'available' : 'unchecked', ...(checkedUpdates ? {version: key === 'face' ? '0.45.0' : '19.292', commit: 'b'.repeat(40)} : {})},
             }]))});
             if (path === '/api/footage') return json({images: ['character.png', ...(painted ? ['refined.png'] : [])]});
+            if (path === '/api/booth/window') return route.fulfill({status: 200,
+                contentType: 'text/event-stream', body: 'retry: 60000\ndata: connected\n\n'});
             if (path === '/api/stage/models') return json(models);
             if (path === '/api/face/models') return json({painters: ['flux-2-klein-9b.gguf'], default: 'flux-2-klein-9b.gguf'});
             if (path === '/api/forge/models') return json({models: []});

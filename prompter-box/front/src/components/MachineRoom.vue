@@ -107,6 +107,7 @@ onUnmounted(() => {
         </article>
       </div>
       <p class="note">Stage starts Wan2GP for each take; opening its full interface holds the GPU. Update checks compare installed code with upstream's current branch. Installing an engine update needs a compatibility review.</p>
+      <p class="note">Closing the last Workshop window stops its machines and cancels unfinished takes. Refreshing or minimizing keeps them running.</p>
       <div class="machine-actions">
         <button :disabled="checking" @click="checkUpdates">{{ checking ? 'Checking upstream…' : 'Check for updates' }}</button>
         <button v-if="names.machines.face.state !== 'ready'" :disabled="starting || ['starting', 'waiting'].includes(names.machines.face.state)" @click="startFace">{{ starting || ['starting', 'waiting'].includes(names.machines.face.state) ? 'Waiting for Face Shop…' : 'Start Face Shop' }}</button>

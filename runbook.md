@@ -146,9 +146,15 @@ the bench to put a **Puppeteer's Workshop** icon on the Windows desktop; the ico
 runs `./workshop` through `wsl.exe`.
 
 - `./workshop` starts the booth if it is dark, reuses it if it is lit, and opens
-  it in its own Edge app window. The booth runs detached (`setsid`, log in
-  `~/.local/state/puppeteers-workshop/booth.log`), so closing the window never
-  ends a take: open the icon again and the same booth is there.
+  it in its own Edge app window. Its supervisor runs apart from the shortcut
+  shell (`setsid`, log in `~/.local/state/puppeteers-workshop/booth.log`).
+  **Closing the last Workshop window stops the booth and its owned machines,
+  including ComfyUI, and cancels unfinished takes** (investor correction,
+  2026-11-14). Other open Workshop windows keep it alive. A three-second grace
+  tolerates refresh/reconnect; minimizing does not close it. If a desktop
+  launch never gets an app connection within 60 seconds it shuts down too.
+  Saved recipes/completed takes remain; an unfinished Night Shift row retains
+  its existing cursor and resumes under the existing policy when reopened.
 - Before reusing or stopping a listener on :7900 it asks `GET /api/booth` who it
   is. Anything else on the port is refused by name, never reused or killed. A
   booth from before `/api/booth` still opens, but can only be stopped with
@@ -165,6 +171,9 @@ runs `./workshop` through `wsl.exe`.
   one gets a 503) and goes dark. It only stops a booth running from this bench:
   the close names the process and bench it just checked, and a booth that has
   changed hands since refuses it (412).
+  It also checks the owned ComfyUI's running/pending queue before closing;
+  an unreadable queue is a refusal, never assumed idle. This keeps `--stop`
+  from cancelling a submitted Face Shop painting under the new lifecycle.
 - Two clicks at once start one booth (a launch lock in the state dir).
 
 **Machine doors and nameplates (2026-11-14).** The booth now starts ComfyUI
@@ -185,9 +194,14 @@ Open **Machines & versions**, just below the page heading, for installed
 ComfyUI/Wan2GP versions, Git revisions, tracked local modifications, startup
 progress and recovery. **Start Face Shop** retries a failed startup; its log
 is `~/.local/state/puppeteers-workshop/face-shop.log` (or under
-`$XDG_STATE_HOME`). A separate start lock stays with the detached ComfyUI
-process, including when it starts slowly or the booth closes. The booth
-does not kill that service on close; a submitted painting belongs to ComfyUI.
+`$XDG_STATE_HOME`). A separate start lock stays with the supervised ComfyUI
+process while it is alive, including slow startup. Its process group belongs
+to the booth's supervisor and is stopped when the booth closes. The supervisor
+gives workers TERM then KILL if necessary and retains the original booth PID
+until cleanup finishes. Reopening waits on its floor lock before starting a
+new booth, so it cannot reuse a ComfyUI process being stopped. A ComfyUI or
+other service started independently is reused but remains outside this owned
+group; the Workshop never kills a service simply because its port or name matches.
 An occupied port that does not answer as ComfyUI is reported and left alone.
 
 **Check for updates** reads only the two official upstream repositories and
