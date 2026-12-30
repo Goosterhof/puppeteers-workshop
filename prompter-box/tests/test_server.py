@@ -56,6 +56,7 @@ def booth(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "curtain", {"closing": False, "cues": 0})
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BoothWindow)
+    httpd.window_connections = server.window_lifetime(httpd, grace=0.15)
     # poll_interval is the shutdown latency, paid once per spec: the stock
     # 0.5 s turns a 33-spec suite into a 17-second one.
     threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01},
@@ -78,9 +79,11 @@ def booth(tmp_path, monkeypatch):
     knock.host = host
     knock.rooms = rooms
     knock.tmp = tmp_path
+    knock.httpd = httpd
     try:
         yield knock
     finally:
+        httpd.window_connections.stop()
         httpd.shutdown()
         httpd.server_close()
 
@@ -125,9 +128,9 @@ def test_should_voice_gpu_refusals_without_starting_a_model(booth, monkeypatch, 
     guard.assert_called_once()
     forge.assert_not_called()
     spawn.assert_not_called()
-    assert not server.stage_lock.locked()
-    assert not server.foley_lock.locked()
-    assert not server.kiln_lock.locked()
+    # Receiving the refusal can precede the handler's finally releasing its lock.
+    assert settles(lambda: not any(lock.locked() for lock in
+                                   (server.stage_lock, server.foley_lock, server.kiln_lock)))
 
 
 class TestTheStageDoor:
@@ -824,3 +827,195 @@ class TestTheCurtain:
             pass
         assert server.curtain["closing"] is True
         assert settles(lambda: not port_answers(booth), within_s=3)
+
+
+class TestMachineNameplates:
+    def test_reads_names_without_starting_or_checking_upstream(self, booth, monkeypatch):
+        room = Mock()
+        room.snapshot.return_value = {"machines": {"face": {"version": "invented"}}, "checking": False}
+        monkeypatch.setattr(server, "machine_room", room)
+        status, payload = booth("GET", "/api/machines")
+        assert status == 200
+        assert payload["machines"]["face"]["version"] == "invented"
+        room.start_face.assert_not_called()
+        room.check_updates.assert_not_called()
+
+    @pytest.mark.parametrize("path, method", [("start-face", "start_face"), ("check-updates", "check_updates")])
+    def test_actions_use_the_existing_json_and_origin_door(self, booth, monkeypatch, path, method):
+        room = Mock()
+        monkeypatch.setattr(server, "machine_room", room)
+        endpoint = f"/api/machines/{path}"
+        assert cue(booth, endpoint, {}, origin="http://elsewhere.example")[0] == 403
+        assert cue(booth, endpoint, {}, ctype="text/plain")[0] == 415
+        getattr(room, method).assert_not_called()
+        assert cue(booth, endpoint, {})[0] == 202
+        getattr(room, method).assert_called_once()
+
+    @pytest.mark.parametrize("source, performers, ready", [(False, True, False), (True, False, False), (True, True, True)])
+    def test_stage_readiness_needs_the_engine_and_performers(self, booth, monkeypatch, source, performers, ready):
+        import sys
+        root = booth.tmp / "wan"
+        root.mkdir()
+        interpreter = root / "python"
+        interpreter.symlink_to(sys.executable)
+        if source:
+            (root / "wgp.py").touch()
+        monkeypatch.setattr(server, "WAN_DIR", root)
+        monkeypatch.setattr(server, "WAN_PY", interpreter)
+        monkeypatch.setattr(server, "stage_playbill", lambda: [{}] if performers else [])
+        monkeypatch.setattr(server, "loaded_llms", lambda: [])
+        monkeypatch.setattr(server, "http_json", Mock(side_effect=OSError("fixture service is dark")))
+        monkeypatch.setattr(server, "gpu_vram_gb", lambda: None)
+        status, payload = booth("GET", "/api/status")
+        assert status == 200
+        assert payload["stage"] == {"installed": source, "ready": ready}
+
+
+class TestFaceStartupAdmission:
+    @pytest.mark.parametrize("act", ["stage", "foley", "kiln", "cue", "night_shift"])
+    def test_start_reservation_waits_for_every_existing_act(self, booth, monkeypatch, act):
+        if act in ("stage", "foley", "kiln"):
+            monkeypatch.setattr(server, act + "_job", {"state": "running"})
+        elif act == "cue":
+            server.curtain["cues"] = 1
+        else:
+            monkeypatch.setattr(server.night_shift, "shift_status", lambda: {"running": True})
+        assert act in server.reserve_face_start()
+        assert not server.curtain.get("face_startup")
+
+    @pytest.mark.parametrize("path", ["/api/forge", "/api/face/generate", "/api/stage/generate", "/api/foley/generate",
+                                      "/api/kiln/generate", "/api/rack/refire", "/api/turntable/run", "/api/queue/start"])
+    def test_model_cues_cannot_enter_the_startup_reservation(self, booth, monkeypatch, path):
+        monkeypatch.setattr(server.night_shift, "shift_status", lambda: {"running": False})
+        assert server.reserve_face_start() == []
+        try:
+            status, body = cue(booth, path, {})
+            assert status == 409
+            assert "Face Shop is still starting" in body["error"]
+            assert not server.stations_clear()
+            assert server.start_night_shift()[0] is False
+            # Reading and archiving stay available, and the close cannot abandon startup.
+            assert booth("GET", "/api/booth")[1]["busy"] == ["face_startup"]
+            assert cue(booth, "/api/booth/close", this_booth(booth))[0] == 409
+        finally:
+            server.release_face_start()
+        assert "face_startup" not in booth("GET", "/api/booth")[1]["busy"]
+
+    def test_closed_booth_cannot_reserve_a_new_start(self, booth):
+        server.curtain["closing"] = True
+        assert server.reserve_face_start() == ["closing"]
+
+
+def open_app_window(booth):
+    connection = http.client.HTTPConnection(booth.host, timeout=5)
+    connection.request("GET", "/api/booth/window")
+    response = connection.getresponse()
+    assert response.status == 200
+    assert response.getheader("Content-Type") == "text/event-stream"
+    assert response.readline() == b"retry: 1000\n"
+    assert response.readline() == b"data: connected\n"
+    assert response.readline() == b"\n"
+    return connection, response
+
+
+def test_last_window_closure_closes_even_an_active_booth(booth, monkeypatch):
+    monkeypatch.setattr(server, "stage_job", {"state": "running"})
+    connection, response = open_app_window(booth)
+    assert booth("GET", "/api/booth")[1]["windows"] == 1
+    response.close()
+    connection.close()
+    assert settles(lambda: server.curtain["closing"], within_s=4)
+    assert settles(lambda: not port_answers(booth), within_s=3)
+
+
+def test_a_refresh_keeps_the_booth_alive_until_the_replacement_window_closes(booth):
+    import time
+    first, response = open_app_window(booth)
+    response.close()
+    first.close()
+    replacement, response = open_app_window(booth)
+    time.sleep(1.2)
+    assert server.curtain["closing"] is False
+    assert booth("GET", "/api/booth")[1]["windows"] == 1
+    response.close()
+    replacement.close()
+    assert settles(lambda: server.curtain["closing"], within_s=4)
+
+
+def test_another_site_cannot_join_the_window_lifetime(booth):
+    status, _ = booth("GET", "/api/booth/window", headers={"Origin": "http://elsewhere.example"})
+    assert status == 403
+    assert booth.httpd.window_connections.count() == 0
+
+
+@pytest.mark.parametrize("queue", [
+    {"queue_running": [[0, "painting"]], "queue_pending": []},
+    {"queue_running": [], "queue_pending": [[0, "painting"]]},
+    {},
+    {"queue_running": None, "queue_pending": []},
+    OSError("invented disconnected Face Shop"),
+    http.client.IncompleteRead(b"invented partial queue"),
+])
+def test_idle_only_close_never_cancels_an_owned_or_unknown_face_queue(booth, monkeypatch, queue):
+    owned = Mock()
+    owned.poll.return_value = None
+    monkeypatch.setattr(server.machine_room, "process", owned)
+    def face_queue(*_a, **_kw):
+        if isinstance(queue, Exception):
+            raise queue
+        return queue
+    monkeypatch.setattr(server, "http_json", face_queue)
+    status, payload = cue(booth, "/api/booth/close", this_booth(booth))
+    assert status == 409
+    assert payload["busy"] in (["face"], ["face_queue_unknown"])
+    assert server.curtain["closing"] is False
+
+
+def test_idle_only_close_accepts_a_confirmed_empty_owned_face_queue(booth, monkeypatch):
+    owned = Mock()
+    owned.poll.return_value = None
+    monkeypatch.setattr(server.machine_room, "process", owned)
+    monkeypatch.setattr(server, "http_json", lambda *_a, **_kw: {"queue_running": [], "queue_pending": []})
+    status, payload = cue(booth, "/api/booth/close", this_booth(booth))
+    assert status == 202
+    assert payload["closing"] is True
+
+
+def test_boot_resumes_a_saved_shift_only_after_face_startup_settles(tmp_path, monkeypatch):
+    """Run the real __main__ wiring with a held service and a socketless booth."""
+    import http.server
+    import runpy
+    import machines
+    import stagehands
+    import floor
+    from pathlib import Path
+
+    instances = []
+    order = []
+    class FaceDoor:
+        def __init__(self):
+            self.on_ready = lambda: None
+            instances.append(self)
+        def start_face(self):
+            order.append("face-start")
+
+    shift = Mock(return_value=(True, "The invented shift is on the floor."))
+    monkeypatch.setattr(stagehands, "BASE", tmp_path)
+    monkeypatch.setattr(machines, "MachineRoom", FaceDoor)
+    monkeypatch.setattr(floor, "supervision_required", lambda: False)
+    monkeypatch.setattr(server.night_shift, "has_firing_row", lambda: True)
+    monkeypatch.setattr(server.night_shift, "start_shift", shift)
+    class SocketlessBooth:
+        def __init__(self, *_args):
+            order.append("bound")
+        def serve_forever(self):
+            assert order == ["bound", "face-start"]
+            shift.assert_not_called()  # console can serve while Face is not ready
+            instances[0].on_ready()
+            shift.assert_called_once()
+            instances[0].on_ready()  # opening another console cannot resume twice
+            shift.assert_called_once()
+        def server_close(self):
+            pass
+    monkeypatch.setattr(http.server, "ThreadingHTTPServer", SocketlessBooth)
+    runpy.run_path(str(Path(server.__file__)), run_name="__main__")

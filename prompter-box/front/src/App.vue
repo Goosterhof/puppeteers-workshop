@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {computed} from 'vue';
 import Callboard from './components/Callboard.vue';
+import MachineRoom from './components/MachineRoom.vue';
+import {useWorkshopWindow} from './composables/useWorkshopWindow';
 import {slugify} from './lib/slugify';
 import ArchiveRoom from './rooms/ArchiveRoom.vue';
 import FaceRoom from './rooms/FaceRoom.vue';
@@ -17,6 +19,7 @@ import {activeTab as active, loadFootage} from './stores/booth';
 
 // one footage fetch feeds the three thumb rows, like the old boot-time load
 loadFootage().catch(() => {});
+useWorkshopWindow();
 
 // The eleven rooms, in the old front's tab order. Plain reactive tab state —
 // no router; the booth never had deep links (#00063 §1A).
@@ -89,6 +92,7 @@ function turnThePage(event: KeyboardEvent, from: string) {
         <div class="runhead">
           <h1 class="title">The Prompter's Box<small>the booth that feeds the lines</small></h1>
           <div class="folio">open to <b>{{ activeLabel }}</b></div>
+          <MachineRoom />
         </div>
 
         <section
@@ -147,6 +151,7 @@ function turnThePage(event: KeyboardEvent, from: string) {
 
 /* the Marquee as a running head on the page */
 .runhead {
+  position: relative;
   display: flex; align-items: baseline; justify-content: space-between; gap: 20px;
   border-bottom: 2px solid var(--ink); padding-bottom: 10px; margin-bottom: 26px;
 }

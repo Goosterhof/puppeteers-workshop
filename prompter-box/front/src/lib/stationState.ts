@@ -16,6 +16,7 @@ export interface StatusPayload {
     gpu?: {vram_free_gb: number; vram_total_gb: number} | null;
     stage_job: {state: string; model?: string};
     stage_ui: {up: boolean};
+    stage?: {installed: boolean; ready: boolean};
     foley: {installed: boolean; job_state?: string};
     kiln?: {job_state?: string; subject?: string};
     night_shift?: {row_id?: number | string; subject?: string};
@@ -37,7 +38,7 @@ export function stationState(s: StatusPayload): StationStates {
         // a running paint — booth-cued or full-UI — is a performance (#00085)
         face: !s.face_shop.up ? 'dark' : s.face_shop.painting ? 'live' : 'standby',
         stage: s.stage_job.state === 'running' ? 'live'
-            : s.stage_ui.up ? 'held' : 'dark', // held, not green — a held stage refuses every cue
+            : s.stage_ui.up ? 'held' : s.stage?.ready ? 'ready' : 'dark',
         foley: !s.foley.installed ? 'dark'
             : s.foley.job_state === 'running' ? 'live' : 'ready',
         // the fifth plate rides the SAME state machine — no second dialect
@@ -53,7 +54,8 @@ export function stationReads(s: StatusPayload, st: StationStates): StationReads 
             ? s.forge.loaded.map(m => `${m.model} ${m.size_gb} GB`).join(' · ') : '',
         face: st.face === 'live' ? 'mid-paint' : '',
         stage: st.stage === 'live' ? (s.stage_job.model || 'mid-take')
-            : st.stage === 'held' ? 'the full UI holds :7860' : '',
+            : st.stage === 'held' ? 'the full UI holds :7860'
+                : st.stage === 'ready' ? 'starts per take' : '',
         foley: st.foley === 'live' ? 'scoring' : '',
         kiln: st.kiln === 'live' ? (s.night_shift?.subject || s.kiln?.subject || 'firing')
             : st.kiln === 'held' ? 'the full UI holds the GPU' : '',

@@ -51,6 +51,48 @@ whatever dependency versions it last saw — it sat eight commits behind and one
 
 ## Dedicated room flows — character refinement first (2026-10-08)
 
+**App lifetime (2026-11-14, investor correction).** Closing the last Workshop
+window now cancels active work and stops the booth's owned processes, including
+the ComfyUI service it starts. This supersedes the earlier keep-running policy.
+Each app holds a server-written `/api/booth/window` event stream; a three-second
+last-window grace preserves refresh/reconnect and other open windows. Hidden or
+minimized windows keep their streams. Desktop starts allow 60 seconds for the
+first window to connect, then clean up a failed/abandoned opening.
+`prompter-box/floor.py` supervises the booth in a dedicated process group;
+ComfyUI, Stage/Foley and helper subprocesses inherit that group. It retains the
+exited booth's PID until TERM/KILL cleanup ends, and holds a floor lock so a
+reopening cannot reuse a worker being stopped. It never kills by process name
+or stops independently launched services. The idle-only `./workshop --stop`
+contract remains; closing the app window is an explicit cancellation. Saved
+recipes, completed takes and the Night Shift cursor remain on disk, with the
+existing unfinished-row resume policy on the next opening. Tests in
+`test_floor.py`, the real HTTP suite and `useWorkshopWindow.spec.ts` cover the
+lifetime without models; native acceptance remains a separate receipt.
+The local verification also runs the rebuilt UI against a real event-stream
+booth and disposable TERM-resistant worker: refresh, two-window retention and
+last-window cleanup pass. Current containment receipts: 313 Python / 157
+frontend tests, frontend lint/typecheck/build and 12 existing browser flow
+groups. These do not prove real generation cancellation or native GPU cleanup.
+Terminal HUP/QUIT follow the same shutdown path as INT/TERM. A second direct
+start reports its floor-lock wait and refuses after ten seconds. After KILL
+the guardian retains the lock and reserved PID until the workers actually
+exit; a stuck driver cannot silently admit a replacement floor.
+
+**Startup and machine nameplates (2026-11-14).** `prompter-box/machines.py`
+starts/reuses loopback ComfyUI when the booth opens, and the front retries
+on entry. Its supervised service retains its own startup lock, so a slow start
+cannot be duplicated by reopening the booth. Startup reserves the idle floor
+through readiness or a known exit, waits for active work, and defers saved
+Night Shift resumption until ComfyUI answers. The normal Stage remains
+headless per take; the Callboard distinguishes an installed performer from
+a dark/missing engine and a full UI holding the stage. **Machines & versions**
+shows installed versions/revisions, local changes, service failures and a
+retry; an explicit update check reads the official upstream default branches
+without changing engines or weights. See runbook §The door in for lifecycle
+and check limits. Tests in `test_machines.py`, the HTTP door suite and
+`MachineRoom.spec.ts` cover these paths without engines, models or upstream
+traffic. The existing Python/frontend/Sentinel gate set is unchanged.
+
 All eleven tabs now carry their own task journey, defined in
 `prompter-box/front/src/lib/room-flows.ts` and rendered by `RoomFlow.vue`. The numbered
 steps navigate to real controls and open their settings drawers; they never

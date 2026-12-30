@@ -3,15 +3,15 @@
 #
 #   ./workshop             open the booth: start it if it is dark, reuse it if it is lit, then a window on it
 #   ./workshop --status    say who holds the booth's port and what is on stage
-#   ./workshop --stop      put the booth to bed, but never mid-take
+#   ./workshop --stop      put the booth to bed, but never mid-take; closing the last window cancels work
 #   ./workshop --shortcut  put a "Puppeteer's Workshop" icon on the Windows desktop that runs ./workshop
 #
-# The booth is the Prompter's Box (prompter-box/server.py, loopback :7900). It is started detached, so closing
-# the window never ends a take: open the shortcut again and the same booth is still there. Before reusing or
+# The booth is the Prompter's Box (prompter-box/server.py, loopback :7900). Its supervisor owns the worker
+# group: closing the last app window cancels active takes and stops that floor, including ComfyUI. Before reusing or
 # stopping whatever listens on the port, the launcher asks /api/booth who it is, so a stranger on :7900 is never
 # mistaken for the house. Starting the booth starts no model: the stations load theirs under the GPU guard when
 # a cue asks. One thing does run on its own: a Night Shift row that was mid-firing when the booth went dark
-# picks up again at start, and the launcher says so.
+# picks up after the Face Shop answers; the booth log records its resumption.
 #
 # It must run from the bench (~/code/video-lab), where the machines are installed. start-prompter.sh still
 # runs the booth in the foreground, for a terminal session that wants to watch it.
@@ -50,7 +50,11 @@ try:
 except ValueError:
     print("stranger"); sys.exit()
 if d.get("booth") == sys.argv[1] and isinstance(d.get("pid"), int):
-    print("house", d["pid"], ",".join(d.get("busy") or []) or "-")
+    if d.get("closing"):
+        print("closing", d["pid"])
+    else:
+        print("house", d["pid"], ",".join(d.get("busy") or []) or "-",
+              "window" if "windows" in d else "persistent")
 else:
     print("stranger")' "$house"
     return
@@ -69,7 +73,7 @@ stranger_words() {
   say "See what it is with: ss -ltnp 'sport = :$port'. Close it, then run ./workshop again."
 }
 
-acts_words() { printf '%s' "$1" | sed 's/night_shift/the Night Shift/; s/cue/a cue the booth is still taking/; s/,/, /g'; }
+acts_words() { printf '%s' "$1" | sed 's/night_shift/the Night Shift/; s/face_startup/the Face Shop starting/; s/face_queue_unknown/the Face Shop queue (not answering)/; s/^face$/a Face Shop painting/; s/cue/a cue the booth is still taking/; s/,/, /g'; }
 
 start_booth() {
   [ -f "$bench/prompter-box/server.py" ] || refuse "There is no prompter-box/server.py beside this launcher ($bench). Run it from the bench."
@@ -78,9 +82,14 @@ The booth runs on that venv, so ./workshop has to run from the bench (~/code/vid
 installed. A blueprint checkout has the instruments only."
   command -v setsid >/dev/null || refuse "setsid is missing, so the booth can't be started apart from this window."
   printf '\n--- %s ./workshop opens the booth\n' "$(date -Is)" >>"$log"
-  # setsid: the booth, and any take under it, must outlive this shell and the shortcut's console.
+  local require_window=0
+  if [ -z "${WORKSHOP_NO_WINDOW:-}" ] && [ -x "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" ]; then
+    require_window=1
+  fi
+  # The supervisor outlives the shortcut's shell, then cleans the booth's worker group on exit.
   # 9>&-: the booth must not inherit the launch lock, or it would hold it for as long as it runs.
-  (cd "$bench/prompter-box" && exec setsid nohup "$python" server.py >>"$log" 2>&1 </dev/null 9>&-) &
+  (cd "$bench/prompter-box" && export WORKSHOP_REQUIRE_WINDOW=$require_window &&
+    exec setsid nohup "$python" server.py >>"$log" 2>&1 </dev/null 9>&-) &
   local started=$! waited=0
   while [ "$waited" -lt $((start_wait * 10)) ]; do
     case $(who_answers) in
@@ -120,8 +129,14 @@ open_booth() {
   # Two clicks on the shortcut must not start two booths.
   exec 9>"$state/launch.lock"
   flock -w $((start_wait + 5)) 9 || refuse "Another ./workshop is still opening the booth. Give it a moment."
-  local answer started=
+  local answer started= waited=0
   answer=$(who_answers)
+  while [ "${answer%% *}" = closing ]; do
+    [ "$waited" -lt 100 ] || refuse "The previous booth is still closing. Wait a moment, then open the Workshop again."
+    sleep 0.1
+    waited=$((waited + 1))
+    answer=$(who_answers)
+  done
   case $answer in
   dark)
     start_booth
@@ -138,7 +153,9 @@ open_booth() {
   esac
   flock -u 9
   if [ "${answer%% *}" = house ]; then
-    local busy=${answer##* }
+    local busy
+    set -- $answer
+    busy=$3
     case ",$busy," in *,night_shift,*)
       # Only a booth this launch started can have resumed a row; a lit booth's shift is simply working.
       if [ -n "$started" ]; then
@@ -157,6 +174,7 @@ status() {
   answer=$(who_answers)
   case $answer in
   dark) say "The booth is dark: nothing listens on :$port." ;;
+  closing*) say "The booth is closing and stopping its workers." ;;
   stranger) stranger_words ;;
   older) say "An older booth is open at $url. It predates /api/booth, so what it has on stage is unknown here." ;;
   house*)
@@ -165,6 +183,9 @@ status() {
       say "The booth is open at $url (process $2), with nothing on stage."
     else
       say "The booth is open at $url (process $2). On stage: $(acts_words "$3")."
+    fi
+    if [ "${4:-}" = window ]; then
+      say "Closing the last app window cancels all work, including the Night Shift, and stops its machines. Minimize to keep working."
     fi
     ;;
   esac
@@ -178,6 +199,7 @@ stop_booth() {
     say "The booth is already dark."
     return 0
     ;;
+  closing*) say "The booth is already closing and stopping its workers."; return 0 ;;
   stranger)
     stranger_words >&2
     exit 1

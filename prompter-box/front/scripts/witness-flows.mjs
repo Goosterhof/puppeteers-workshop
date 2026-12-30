@@ -40,6 +40,7 @@ try {
         const posts = [];
         let painted = false;
         let holdPainting = false;
+        let checkedUpdates = false;
         page.on('pageerror', e => errors.push(e.message));
         await page.route('**/*', async route => {
             const req = route.request();
@@ -49,13 +50,23 @@ try {
             if (req.method() === 'POST') {
                 const body = req.postDataJSON();
                 posts.push({path, body});
+                if (path === '/api/machines/check-updates') { checkedUpdates = true; return json({checking: true}); }
                 if (path === '/api/face/generate') { painted = true; return json({prompt_id: 'fixture-paint'}); }
                 if (path === '/api/stage/cast') return json({cast: 'refined.png'});
                 if (path === '/api/queue/add') return json({ok: true});
                 return json({ok: true});
             }
-            if (path === '/api/status') return json({forge: {up: true, loaded: []}, face_shop: {up: true, vram_free_gb: 28, vram_total_gb: 32}, stage_job: {state: 'idle'}, stage_ui: {up: false}, foley: {installed: true}, kiln: {job_state: 'idle'}});
+            if (path === '/api/status') return json({forge: {up: true, loaded: []}, face_shop: {up: true, vram_free_gb: 28, vram_total_gb: 32}, stage_job: {state: 'idle'}, stage_ui: {up: false}, stage: {installed: true, ready: true}, foley: {installed: true}, kiln: {job_state: 'idle'}});
+            if (path === '/api/machines') return json({checking: false, face_log: '/fixture/face-shop.log', machines: Object.fromEntries([
+                ['face', 'ComfyUI', '0.27.0', 'ready', 'ComfyUI is answering.'],
+                ['stage', 'Wan2GP', '12.3', 'on-demand', 'Wan2GP starts for each take.'],
+            ].map(([key, name, version, state, message]) => [key, {name, version, state, message, installed: true,
+                commit: 'a'.repeat(40), modified: false, upstream_url: 'https://github.com/fixture/engine',
+                update: {state: checkedUpdates ? 'available' : 'unchecked', ...(checkedUpdates ? {version: key === 'face' ? '0.45.0' : '19.292', commit: 'b'.repeat(40)} : {})},
+            }]))});
             if (path === '/api/footage') return json({images: ['character.png', ...(painted ? ['refined.png'] : [])]});
+            if (path === '/api/booth/window') return route.fulfill({status: 200,
+                contentType: 'text/event-stream', body: 'retry: 60000\ndata: connected\n\n'});
             if (path === '/api/stage/models') return json(models);
             if (path === '/api/face/models') return json({painters: ['flux-2-klein-9b.gguf'], default: 'flux-2-klein-9b.gguf'});
             if (path === '/api/forge/models') return json({models: []});
@@ -76,6 +87,16 @@ try {
             return route.fulfill({contentType: type, body: await readFile(join(root, 'prompter-box/static', file))});
         });
         await page.goto('http://workshop.test/');
+        await page.locator('.machine-summary').waitFor();
+        assert.match(await page.locator('.machine-summary').innerText(), /Face ready.*Stage on-demand/);
+        assert.equal(posts.filter(p => p.path === '/api/machines/check-updates').length, 0);
+        await page.locator('.machine-room summary').click();
+        await page.getByRole('button', {name: 'Check for updates', exact: true}).click();
+        await page.getByText('Update available', {exact: false}).first().waitFor();
+        await page.screenshot({path: join(out, `machine-versions-${width}.png`)});
+        await page.locator('.machine-room summary').click();
+        assert.equal(await page.locator('[data-station="stage"] .st').innerText(), 'ready');
+        groups++;
         await page.locator('[data-tab="face"]').click();
         await page.getByRole('button', {name: 'Refine a character', exact: true}).click();
         await page.locator('#face-thumbs img').first().click();

@@ -146,15 +146,25 @@ the bench to put a **Puppeteer's Workshop** icon on the Windows desktop; the ico
 runs `./workshop` through `wsl.exe`.
 
 - `./workshop` starts the booth if it is dark, reuses it if it is lit, and opens
-  it in its own Edge app window. The booth runs detached (`setsid`, log in
-  `~/.local/state/puppeteers-workshop/booth.log`), so closing the window never
-  ends a take: open the icon again and the same booth is there.
+  it in its own Edge app window. Its supervisor runs apart from the shortcut
+  shell (`setsid`, log in `~/.local/state/puppeteers-workshop/booth.log`).
+  **Closing the last Workshop window stops the booth and its owned machines,
+  including ComfyUI, and cancels unfinished takes** (investor correction,
+  2026-11-14). Other open Workshop windows keep it alive. A three-second grace
+  tolerates refresh/reconnect; minimizing does not close it. If a desktop
+  launch never gets an app connection within 60 seconds it shuts down too.
+  Saved recipes/completed takes remain; an unfinished Night Shift row retains
+  its existing cursor and resumes under the existing policy when reopened.
+  Closing the foreground terminal also stops its floor (HUP/QUIT, like
+  INT/TERM). A second direct start waits visibly for at most ten seconds,
+  then refuses rather than starting unexpectedly much later.
 - Before reusing or stopping a listener on :7900 it asks `GET /api/booth` who it
   is. Anything else on the port is refused by name, never reused or killed. A
   booth from before `/api/booth` still opens, but can only be stopped with
   Ctrl+C in its own terminal.
 - Starting the booth starts no model. One thing runs on its own: a Night Shift
-  row that was mid-firing resumes at start, and the launcher says so.
+  row that was mid-firing resumes after the Face Shop answers; the booth log
+  records it.
 - `./workshop --status` names what is on stage. `./workshop --stop` asks the
   booth to close (`POST /api/booth/close`, through the same stage door as any
   cue) and never kills it. The booth decides under the lock that admits cues:
@@ -164,7 +174,50 @@ runs `./workshop` through `wsl.exe`.
   one gets a 503) and goes dark. It only stops a booth running from this bench:
   the close names the process and bench it just checked, and a booth that has
   changed hands since refuses it (412).
+  It also checks the owned ComfyUI's running/pending queue before closing;
+  an unreadable queue is a refusal, never assumed idle. This keeps `--stop`
+  from cancelling a submitted Face Shop painting under the new lifecycle.
 - Two clicks at once start one booth (a launch lock in the state dir).
+
+**Machine doors and nameplates (2026-11-14).** The booth now starts ComfyUI
+automatically in the background, bound to loopback :8188, and reuses an
+answering ComfyUI API. Opening the console again retries a stopped service.
+It never starts the full Wan2GP UI: normal Stage takes already launch
+`wgp.py --process` on demand, and that full UI holds the GPU against them.
+The Stage lamp now reads ready when its interpreter and installed performers
+are present; GPU clearance still happens at cue time.
+ComfyUI startup waits for active booth work or the full Stage UI. Once an
+idle start reserves the floor, new model cues wait until the API answers or
+the child exits. A slow child keeps that reservation beyond the 90-second
+warning: the panel points to its log rather than clearing an unknown GPU
+startup. A saved Night Shift row resumes after the Face Shop answers.
+An already-answering ComfyUI needs no startup reservation.
+
+Open **Machines & versions**, just below the page heading, for installed
+ComfyUI/Wan2GP versions, Git revisions, tracked local modifications, startup
+progress and recovery. **Start Face Shop** retries a failed startup; its log
+is `~/.local/state/puppeteers-workshop/face-shop.log` (or under
+`$XDG_STATE_HOME`). A separate start lock stays with the supervised ComfyUI
+process while it is alive, including slow startup. Its process group belongs
+to the booth's supervisor and is stopped when the booth closes. The supervisor
+gives workers TERM then KILL if necessary and retains the original booth PID
+until cleanup finishes. Reopening waits on its floor lock before starting a
+new booth, so it cannot reuse a ComfyUI process being stopped. A ComfyUI or
+other service started independently is reused but remains outside this owned
+group; the Workshop never kills a service simply because its port or name matches.
+The guardian waits for the killed worker group to become empty before
+releasing that lock, even if a driver delays process exit after KILL.
+An occupied port that does not answer as ComfyUI is reported and left alone.
+
+**Check for updates** reads only the two official upstream repositories and
+compares their current default-branch revisions with the installed revisions.
+It shows upstream versions and the time checked, distinguishes a newer branch
+from divergence or a locally newer branch, and keeps network errors unknown.
+It does not contact upstream on startup, install code, change environments,
+download weights or send footage/prompts. Updating an engine needs a separate
+compatibility review of the Workshop's graphs, settings and dependencies.
+Local Git nameplates refresh at most every 30 seconds; an explicit update
+check refreshes them immediately. Service readiness remains a live probe.
 
 `./start-prompter.sh` stays for a terminal session that wants the booth in the
 foreground. Native receipts (2026-11-13): the shortcut's fields read back from a
@@ -362,8 +415,8 @@ never scrolls — the folio does.
   stage stills cast as leads, paintings send to the stage. Refreshes on
   tab entry and after every finished job. (Replaced the short-lived
   per-panel racks the same day — history lives in its own room.)
-- **Face Shop** — headless text-to-image via the ComfyUI API (needs
-  `./start-comfyui.sh` running); result renders inline in seconds. A
+- **Face Shop** — headless text-to-image via the ComfyUI API (started with
+  the Workshop; `./start-comfyui.sh` remains a manual entry); result renders inline in seconds. A
   **painter dropdown** (2026-07-18) enumerates `ComfyUI/models/
   diffusion_models/` (GGUF loads through `UnetLoaderGGUF`, safetensors
   through `UNETLoader`) — but the qwen3 text encoder and flux2 VAE are
