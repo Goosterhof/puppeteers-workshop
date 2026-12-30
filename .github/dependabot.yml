@@ -19,6 +19,13 @@ updates:
               applies-to: security-updates
               patterns:
                   - '*'
+      # vue-tsc 3.3 can't load TypeScript 7; lift this once vue-tsc supports it.
+      ignore:
+          - dependency-name: typescript
+            versions: ['>=7']
+          # CI runs Node 24; lift this once the Sentinel's node-version moves past it.
+          - dependency-name: '@types/node'
+            versions: ['>=25']
       open-pull-requests-limit: 10
       labels:
           - dependencies
